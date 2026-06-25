@@ -31,5 +31,5 @@ def _save_cache(cache_file: Path, cache: dict) -> None:
 
 
 if __name__ == "__main__":
-    input_file = Path("input.json")
+    input_file = Path("strings.json")
     main(input_file)

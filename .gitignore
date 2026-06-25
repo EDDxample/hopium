@@ -1,0 +1,10 @@
+__pycache__/
+*.py[codz]
+*$py.class
+
+.env
+
+references/
+strings.json
+strings.cache.json
+strings.translated.json
