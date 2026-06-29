@@ -22,13 +22,15 @@ logger = logging.getLogger(__name__)
 # Optional context handed to the (game-agnostic) translator library.
 GAME_CONTEXT: str | None = (
     "Deltarune is a quirky RPG by Toby Fox. The tone is playful and irreverent, "
-    "with lots of wordplay. Keep character names untranslated."
+    "with lots of wordplay. Keep character names untranslated.\n"
+    "Some NPCs have quirky ways of speaking, like 'snaketalk', special word endings, etc. "
+    "Do your best to keep these quirks in the translated version."
 )
 CHARACTER_INFO: dict[str, str] = {
-    "Kris": "The silent human protagonist.",
-    "Susie": "A tough, sarcastic monster girl who acts rough but has a soft side.",
-    "Ralsei": "A gentle, polite prince who speaks kindly and a bit formally.",
-    "Lancer": "An excitable young 'bad guy' who is endearingly clumsy.",
+    # "Kris": "The silent human protagonist.",
+    # "Susie": "A tough, sarcastic monster girl who acts rough but has a soft side.",
+    # "Ralsei": "A gentle, polite prince who speaks kindly and a bit formally.",
+    # "Lancer": "An excitable young 'bad guy' who is endearingly clumsy.",
 }
 
 
