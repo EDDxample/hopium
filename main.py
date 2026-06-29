@@ -1,5 +1,35 @@
 import json
+import logging
+import os
+import re
 from pathlib import Path
+from typing import TypeAliasType
+
+from dotenv import load_dotenv
+
+from translator import CloudflareWorkerBackend, TranslationCache, Translator
+
+TokenizedString = TypeAliasType("TokenizedString", tuple[str, list[str]])
+
+logging.basicConfig(
+    level=logging.INFO,
+    format='[%(levelname)-7s/%(threadName)-11s/%(name)s] "%(message)s"',
+)
+for noisy in ("urllib3", "urllib3.connectionpool", "requests"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)
+logger = logging.getLogger(__name__)
+
+# Optional context handed to the (game-agnostic) translator library.
+GAME_CONTEXT: str | None = (
+    "Deltarune is a quirky RPG by Toby Fox. The tone is playful and irreverent, "
+    "with lots of wordplay. Keep character names untranslated."
+)
+CHARACTER_INFO: dict[str, str] = {
+    "Kris": "The silent human protagonist.",
+    "Susie": "A tough, sarcastic monster girl who acts rough but has a soft side.",
+    "Ralsei": "A gentle, polite prince who speaks kindly and a bit formally.",
+    "Lancer": "An excitable young 'bad guy' who is endearingly clumsy.",
+}
 
 
 def main(input_file: Path) -> None:
@@ -8,26 +38,139 @@ def main(input_file: Path) -> None:
 
     output_file = input_file.with_suffix(".translated" + input_file.suffix)
     cache_file = input_file.with_suffix(".cache" + input_file.suffix)
-    cache = _init_cache(cache_file)
+    cache = TranslationCache(cache_file)
 
     try:
-        _ = output_file
+        strings_dict = _load_strings(input_file)
+        translated_strings = _translate(strings_dict, cache)
+
+        original_strings = _load_original_strings(input_file)
+        patched_strings = _patch_strings(original_strings, translated_strings)
+        _save_strings(output_file, patched_strings)
+        logger.info(f"Wrote {output_file}")
+
     except Exception as e:
-        print("ERROR:", repr(e))
+        logger.error("ERROR: %s", repr(e), exc_info=True)
     finally:
-        _save_cache(cache_file, cache)
+        cache.save()
 
 
-def _init_cache(cache_file: Path) -> dict:
-    if cache_file.exists():
-        with cache_file.open("r", encoding="utf-8") as r:
-            return json.load(r)
-    return {}
+def _translate(
+    strings_dict: dict[str, TokenizedString], cache: TranslationCache
+) -> dict[str, TokenizedString]:
+    """Translate the (game-specific) tokenized strings via the library.
+
+    Game-dependent decisions live here: dedup by tokenized text, skip token-only
+    strings, and re-apply each string's own token list after translation.
+    """
+    # Unique tokenized texts worth translating (skip placeholder-only ones).
+    unique_texts: dict[str, str] = {}
+    for mapped, _tokens in strings_dict.values():
+        if _is_full_placeholders(mapped):
+            continue
+        unique_texts.setdefault(mapped, "")
+
+    backend = _create_backend()
+    translator = Translator(
+        backend,
+        cache,
+        game_context=GAME_CONTEXT,
+        character_info=CHARACTER_INFO,
+    )
+    translations = translator.translate(unique_texts)
+
+    # Map each string back to its (translated, tokens) pair. Strings that were
+    # skipped or failed fall back to their original tokenized text.
+    output: dict[str, TokenizedString] = {}
+    for string_id, (mapped, tokens) in strings_dict.items():
+        output[string_id] = (translations.get(mapped, mapped), tokens)
+    return output
 
 
-def _save_cache(cache_file: Path, cache: dict) -> None:
-    with cache_file.open("w", encoding="utf-8") as w:
-        json.dump(cache, w, ensure_ascii=False)
+def _create_backend() -> CloudflareWorkerBackend:
+    load_dotenv(".env")
+    return CloudflareWorkerBackend(
+        account_id=os.environ["CF_ACCOUNT_ID"],
+        model=os.environ["CF_MODEL"],
+        api_token=os.environ["CF_API_TOKEN"],
+    )
+
+
+def _load_original_strings(input_file: Path) -> list[str]:
+    with input_file.open("r", encoding="utf8") as r:
+        return json.load(r)["Strings"]
+
+
+def _load_strings(input_file: Path) -> dict[str, TokenizedString]:
+    string_id_pattern = re.compile(r'^scr_[^"]+gml|^obj_')
+
+    with input_file.open("r", encoding="utf8") as r:
+        data = json.load(r)
+
+    output: dict[str, TokenizedString] = {}
+    strings: list[str] = data["Strings"]
+    for i, curr_string in enumerate(strings[:-1]):
+        if not string_id_pattern.match(curr_string):
+            continue
+
+        if string_id_pattern.match(strings[i + 1]):
+            continue
+
+        string_id = curr_string
+        string_value_raw = strings[i + 1]
+        output[string_id] = _preprocess(string_value_raw)
+
+    return output
+
+
+def _save_strings(output_file: Path, patched_strings: list[str]) -> None:
+    with output_file.open("w", encoding="utf8") as w:
+        json.dump({"Strings": patched_strings}, w, ensure_ascii=False)
+
+
+def _patch_strings(
+    original_strings: list[str], translated_strings: dict[str, TokenizedString]
+) -> list[str]:
+    output: list[str] = []
+    if len(original_strings):
+        output.append(original_strings[0])
+
+    for i, curr_string in enumerate(original_strings[1:]):
+        prev_string = original_strings[i]
+        if prev_string in translated_strings:  # prev_string was an ID
+            string = translated_strings[prev_string]
+            output.append(_postprocess(string))
+        else:
+            output.append(curr_string)
+
+    return output
+
+
+def _preprocess(text: str) -> TokenizedString:
+    token_regex = re.compile(r"(?:\\\\[A-Za-z]+\d*|\^1%|\^\d+|[%/&#])+")
+
+    tokens = []
+
+    def __replace_tokens(match: re.Match):
+        idx = len(tokens)
+        tokens.append(match.group(0))
+        return f"__{idx}__"
+
+    mapped = token_regex.sub(__replace_tokens, text)
+    return mapped, tokens
+
+
+def _postprocess(string: TokenizedString) -> str:
+    text, tokens = string
+    for i, token in enumerate(tokens):
+        text = text.replace(f"__{i}__", token)
+    return text
+
+
+def _is_full_placeholders(text: str) -> bool:
+    """True when the tokenized text is only placeholders + ignorable chars."""
+    without_tokens = re.sub(r"__\d+__", "", text)
+    return len(re.sub(r"[\s…\.]+", "", without_tokens)) == 0
 
 
 if __name__ == "__main__":
