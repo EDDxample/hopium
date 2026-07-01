@@ -348,6 +348,10 @@ class LLMService:
                 continue
 
             value = response_dict[key]
+            if not value.strip():
+                failed[key] = f"Empty translation (original: {key!r})"
+                continue
+
             lost = [
                 tok for tok in self._placeholder_re.findall(key) if tok not in value
             ]

@@ -42,7 +42,7 @@ class WorkerPool:
     def run(self, texts: Mapping[str, str]) -> dict[str, str]:
         pending = self._filter_texts(texts)
         queue = self._create_queue(pending)
-        self._run_workers(queue)
+        self._run_workers(queue, total=len(pending))
         self._cache.save()
         return self._build_output(texts)
 
@@ -70,9 +70,10 @@ class WorkerPool:
 
         return queue
 
-    def _run_workers(self, queue: Queue[Batch]) -> None:
+    def _run_workers(self, queue: Queue[Batch], total: int) -> None:
         cache_lock = threading.Lock()
         shutdown_event = threading.Event()
+        progress = {"done": 0}
 
         def __worker() -> None:
             while not shutdown_event.is_set():
@@ -82,9 +83,11 @@ class WorkerPool:
                     break  # queue exhausted, exit cleanly
 
                 try:
-                    self._process_batch(batch_id, batch, cache_lock)
+                    self._process_batch(batch_id, batch, cache_lock, progress, total)
                 except Exception as e:
-                    logger.error(f"Error processing batch {batch_id}: {e}", exc_info=True)
+                    logger.error(
+                        f"Error processing batch {batch_id}: {e}", exc_info=True
+                    )
                 finally:
                     queue.task_done()
 
@@ -111,7 +114,12 @@ class WorkerPool:
             t.join()
 
     def _process_batch(
-        self, batch_id: int, batch: list[str], cache_lock: threading.Lock
+        self,
+        batch_id: int,
+        batch: list[str],
+        cache_lock: threading.Lock,
+        progress: dict[str, int],
+        total: int,
     ) -> None:
         to_translate = dict.fromkeys(batch, "")
 
@@ -123,11 +131,16 @@ class WorkerPool:
             character_info=self._character_info,
         )
 
-        if not translated:
-            logger.warning(f"Batch {batch_id} produced no valid translations")
-            return
-
         with cache_lock:
+            progress["done"] += len(batch)
+            logger.info(
+                f"Batch {batch_id} done: {progress['done']}/{total} lines translated"
+            )
+
+            if not translated:
+                logger.warning(f"Batch {batch_id} produced no valid translations")
+                return
+
             for key, value in translated.items():
                 self._cache.set(key, value)
             self._cache.save()
