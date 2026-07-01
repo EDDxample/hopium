@@ -12,12 +12,14 @@ from translator import CloudflareWorkerBackend, TranslationCache, Translator
 TokenizedString = TypeAliasType("TokenizedString", tuple[str, list[str]])
 
 logging.basicConfig(
-    level=logging.INFO,
+    level=logging.DEBUG,
     format='[%(levelname)-7s/%(threadName)-11s/%(name)s] "%(message)s"',
 )
 for noisy in ("urllib3", "urllib3.connectionpool", "requests"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
+
+LANG_FILE = Path("lang/lang_en.json")
 
 # Optional context handed to the (game-agnostic) translator library.
 GAME_CONTEXT: str | None = (
@@ -43,7 +45,8 @@ def main(input_file: Path) -> None:
     cache = TranslationCache(cache_file)
 
     try:
-        strings_dict = _load_strings(input_file)
+        translatable = _load_translatable_values(LANG_FILE)
+        strings_dict = _load_strings(input_file, translatable)
         translated_strings = _translate(strings_dict, cache)
 
         original_strings = _load_original_strings(input_file)
@@ -70,6 +73,10 @@ def _translate(
     for mapped, _tokens in strings_dict.values():
         if _is_full_placeholders(mapped):
             continue
+        if not mapped:
+            continue
+        if mapped[0] == "-" and mapped[-1] == "-":
+            continue
         unique_texts.setdefault(mapped, "")
 
     backend = _create_backend()
@@ -81,8 +88,6 @@ def _translate(
     )
     translations = translator.translate(unique_texts)
 
-    # Map each string back to its (translated, tokens) pair. Strings that were
-    # skipped or failed fall back to their original tokenized text.
     output: dict[str, TokenizedString] = {}
     for string_id, (mapped, tokens) in strings_dict.items():
         output[string_id] = (translations.get(mapped, mapped), tokens)
@@ -103,53 +108,53 @@ def _load_original_strings(input_file: Path) -> list[str]:
         return json.load(r)["Strings"]
 
 
-def _load_strings(input_file: Path) -> dict[str, TokenizedString]:
-    string_id_pattern = re.compile(r'^scr_[^"]+gml|^obj_')
+def _load_translatable_values(lang_file: Path) -> set[str]:
+    """Every English text value from the lang map; this is the translate whitelist."""
+    with lang_file.open("r", encoding="utf8") as r:
+        data = json.load(r)
+    return set(data.values())
 
+
+def _load_strings(
+    input_file: Path, translatable: set[str]
+) -> dict[str, TokenizedString]:
+    """Tokenize each array entry whose raw value is in the translatable whitelist.
+
+    Keyed by raw value, which also dedups repeated entries.
+    """
     with input_file.open("r", encoding="utf8") as r:
         data = json.load(r)
 
     output: dict[str, TokenizedString] = {}
-    strings: list[str] = data["Strings"]
-    for i, curr_string in enumerate(strings[:-1]):
-        if not string_id_pattern.match(curr_string):
-            continue
-
-        if string_id_pattern.match(strings[i + 1]):
-            continue
-
-        string_id = curr_string
-        string_value_raw = strings[i + 1]
-        output[string_id] = _preprocess(string_value_raw)
+    for raw in data["Strings"]:
+        if raw in translatable:
+            output[raw] = _preprocess(raw)
 
     return output
 
 
 def _save_strings(output_file: Path, patched_strings: list[str]) -> None:
     with output_file.open("w", encoding="utf8") as w:
-        json.dump({"Strings": patched_strings}, w, ensure_ascii=False)
+        json.dump({"Strings": patched_strings}, w, ensure_ascii=False, indent=4)
 
 
 def _patch_strings(
     original_strings: list[str], translated_strings: dict[str, TokenizedString]
 ) -> list[str]:
     output: list[str] = []
-    if len(original_strings):
-        output.append(original_strings[0])
-
-    for i, curr_string in enumerate(original_strings[1:]):
-        prev_string = original_strings[i]
-        if prev_string in translated_strings:  # prev_string was an ID
-            string = translated_strings[prev_string]
-            output.append(_postprocess(string))
+    for raw in original_strings:
+        string = translated_strings.get(raw)
+        if string is not None:
+            processed = _postprocess(string)
+            output.append(processed if processed else raw)
         else:
-            output.append(curr_string)
+            output.append(raw)
 
     return output
 
 
 def _preprocess(text: str) -> TokenizedString:
-    token_regex = re.compile(r"(?:\\\\[A-Za-z]+\d*|\^1%|\^\d+|[%/&#])+")
+    token_regex = re.compile(r"""(?:\\+[A-Za-z]+\d*|\^1%|\^\d+|[%/&#"\t])+""")
 
     tokens = []
 

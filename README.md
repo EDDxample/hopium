@@ -29,3 +29,4 @@ I know there are some mods (deltranslate) that simplify the patching process by 
 ## Tools
 - [UndertaleModTool](https://github.com/UnderminersTeam/UndertaleModTool): `data.win` inspector (are you telling me there's no better tool from Game Maker Studio itself??)
 - [Deltranslate Project](https://gamejolt.com/games/deltranslate-project/979712): web says chapters 3-4, so I'm not sure if it's general enough to work with chapter 5 as well.
+- [ExportEnLangBetter.csx](https://gist.github.com/nthung-2k5/66ce083b8f6734900fb4664cf6fe27c1) UndertaleModTool script that extracts a `lang_en.json` out of the `data.win` + `lang_jp.json`, and patches the `data.win` so that it loads the game from the json file.

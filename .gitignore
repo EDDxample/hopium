@@ -3,8 +3,11 @@ __pycache__/
 *$py.class
 
 .env
+.venv/
 
 references/
-strings.json
-strings.cache.json
-strings.translated.json
+lang/
+
+data*.win
+strings*.json
+strings*.*.json
